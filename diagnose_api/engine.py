@@ -27,6 +27,7 @@ from pathlib import Path
 from typing import Any, Dict, List, Optional
 
 from .signals import MODES, send_trigger
+from .supervisor import GaugeSupervisor
 
 MAX_IDS_PER_BATCH = 32
 
@@ -106,7 +107,6 @@ class Round:
     paused_ready: threading.Event = field(default_factory=threading.Event)
     terminal_event: threading.Event = field(default_factory=threading.Event)
     cancel_requested: bool = False
-    stdout_thread: Optional[threading.Thread] = field(default=None, repr=False)
 
     state_dir: Path = field(init=False)
     report_path: Path = field(init=False)
@@ -126,6 +126,13 @@ class RoundManager:
         self._rounds: Dict[str, Round] = {}
         self._lock = threading.RLock()
         self._file_lock = threading.Lock()
+        # 全部轮次共用一个子进程 I/O 监督线程（epoll/pidfd 多路复用），
+        # 轮次数不再线性增加服务线程。
+        self._supervisor = GaugeSupervisor(
+            on_event=self._on_stdout_line,
+            on_exit=self._on_child_exit,
+            on_stderr=self._on_stderr_line,
+        )
 
         if not os.path.isfile(gauge_bin) or not os.access(gauge_bin, os.X_OK):
             # 不致命：健康检查会暴露，创建轮次时给出 503。
@@ -324,7 +331,7 @@ class RoundManager:
         try:
             r.proc = subprocess.Popen(
                 cmd, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
-                stderr=subprocess.PIPE, text=True, bufsize=1,
+                stderr=subprocess.PIPE, text=False, bufsize=0,
                 cwd=str(self.data_dir),
                 env={**os.environ, "GAUGE_ROUND_ID": round_id},
             )
@@ -336,16 +343,9 @@ class RoundManager:
             self.audit(round_id, "create_failed", {"error": str(exc)})
             raise RoundError(503, f"无法启动检具 ELF：{exc}") from exc
 
-        stdout_t = threading.Thread(target=self._read_stdout, args=(r,),
-                                     name=f"gauge-stdout-{round_id}", daemon=True)
-        stderr_t = threading.Thread(target=self._read_stderr, args=(r,),
-                                    name=f"gauge-stderr-{round_id}", daemon=True)
-        reap_t = threading.Thread(target=self._reap, args=(r,),
-                                  name=f"gauge-reap-{round_id}", daemon=True)
-        r.stdout_thread = stdout_t
-        stdout_t.start()
-        stderr_t.start()
-        reap_t.start()
+        # 交给全局监督线程：一个线程用 epoll/pidfd 同时读取所有轮次的
+        # stdout/stderr 并感知进程退出，不再每轮固定占用 3 个线程。
+        self._supervisor.register(r)
 
         self.audit(round_id, "create", {
             "mode": mode, "exit_before_drain": r.exit_before_drain,
@@ -369,33 +369,38 @@ class RoundManager:
         return r
 
     # ------------------------------------------------------------------ io
-    def _read_stdout(self, r: Round) -> None:
-        assert r.proc is not None and r.proc.stdout is not None
+    # 以下三个方法由 supervisor 的单线程事件循环调用（stdout 事件、
+    # stderr 行、进程退出），全部只做状态更新，不阻塞。
+    def _on_stdout_line(self, r: Round, line: str) -> None:
         try:
-            for line in r.proc.stdout:
-                line = line.strip()
-                if not line:
-                    continue
-                try:
-                    event = json.loads(line)
-                except json.JSONDecodeError:
-                    event = {"event": "raw_stdout", "text": line}
-                self._on_gauge_event(r, event)
-        except Exception as exc:  # 读取线程不能抛出
-            self.audit(r.round_id, "stdout_reader_error", {"error": str(exc)})
+            event = json.loads(line)
+        except json.JSONDecodeError:
+            event = {"event": "raw_stdout", "text": line}
+        self._on_gauge_event(r, event)
 
-    def _read_stderr(self, r: Round) -> None:
-        assert r.proc is not None and r.proc.stderr is not None
-        try:
-            for line in r.proc.stderr:
-                line = line.rstrip()
-                if line:
-                    with self._lock:
-                        r.events.append({"at": now_iso(),
-                                         "event": "gauge_stderr",
-                                         "text": line})
-        except Exception:
-            pass
+    def _on_stderr_line(self, r: Round, line: str) -> None:
+        with self._lock:
+            r.events.append({"at": now_iso(), "event": "gauge_stderr",
+                             "text": line})
+
+    def _on_child_exit(self, r: Round, rc: Optional[int]) -> None:
+        r.returncode = rc
+        with self._lock:
+            r.events.append({"at": now_iso(), "event": "process_exited",
+                             "returncode": rc})
+            if not r.terminal_event.is_set():
+                # 进程已退出但从未收到 drained 确认 → 排空前退出
+                # （人工取消则收口为 cancelled，判定同样保留待核）。
+                if r.cancel_requested:
+                    self._reconcile_locked(r, "cancelled")
+                    r.status = STATUS_CANCELLED
+                else:
+                    self._reconcile_locked(r, "receiver_exited_before_drain")
+                    r.status = STATUS_RECEIVER_EXITED
+                r.terminal_at = now_iso()
+                r.terminal_event.set()
+                self._write_report(r)
+        self.audit(r.round_id, "process_exited", {"returncode": rc})
 
     def _on_gauge_event(self, r: Round, ev: Dict[str, Any]) -> None:
         etype = ev.get("event", "unknown")
@@ -421,42 +426,18 @@ class RoundManager:
                     "received_at": now_iso(),
                 })
             elif etype == "drained":
-                r.drained_confirmed = True
-                self._reconcile_locked(r, "drained_confirmed")
-                r.status = STATUS_DRAINED
-                r.terminal_at = now_iso()
-                r.terminal_event.set()
-                self._write_report(r)
+                if not r.terminal_event.is_set():
+                    # 迟到的 drained（例如先已因超时/取消收口）不得覆盖终态。
+                    r.drained_confirmed = True
+                    self._reconcile_locked(r, "drained_confirmed")
+                    r.status = STATUS_DRAINED
+                    r.terminal_at = now_iso()
+                    r.terminal_event.set()
+                    self._write_report(r)
             # exit_before_drain / signal_terminated 仅记录；
-            # 终态由 _reap 在进程退出时统一收口。
+            # 终态由 supervisor 在进程退出时通过 _on_child_exit 统一收口。
 
         self.audit(r.round_id, f"gauge_{etype}", ev)
-
-    def _reap(self, r: Round) -> None:
-        assert r.proc is not None
-        rc = r.proc.wait()
-        r.returncode = rc
-        # 先等 stdout 读取线程把管道中最后的事件（drained /
-        # exit_before_drain）处理完，再做终态收口，消除退出与事件的竞态。
-        if r.stdout_thread is not None and \
-                r.stdout_thread is not threading.current_thread():
-            r.stdout_thread.join(timeout=2.0)
-        with self._lock:
-            r.events.append({"at": now_iso(), "event": "process_exited",
-                             "returncode": rc})
-            if not r.terminal_event.is_set():
-                # 进程已退出但从未收到 drained 确认 → 排空前退出
-                # （人工取消则收口为 cancelled，判定同样保留待核）。
-                if r.cancel_requested:
-                    self._reconcile_locked(r, "cancelled")
-                    r.status = STATUS_CANCELLED
-                else:
-                    self._reconcile_locked(r, "receiver_exited_before_drain")
-                    r.status = STATUS_RECEIVER_EXITED
-                r.terminal_at = now_iso()
-                r.terminal_event.set()
-                self._write_report(r)
-        self.audit(r.round_id, "process_exited", {"returncode": rc})
 
     def _reconcile_locked(self, r: Round, reason: str) -> None:
         """根据实收序列给每个已发编号下判定。调用方持锁。"""
@@ -543,7 +524,7 @@ class RoundManager:
             r.resumed_at = now_iso()
 
         try:
-            r.proc.stdin.write("RESUME\n")
+            r.proc.stdin.write(b"RESUME\n")
             r.proc.stdin.flush()
         except (BrokenPipeError, OSError) as exc:
             self.audit(r.round_id, "resume_write_failed", {"error": str(exc)})
@@ -608,3 +589,4 @@ class RoundManager:
         for r in rounds:
             if r.status not in TERMINAL_STATUSES:
                 self._terminate_proc(r)
+        self._supervisor.stop()

@@ -55,6 +55,7 @@
 │   ├── main.py                 # 入口：python -m diagnose_api.main
 │   ├── server.py               # HTTP 路由、JSON API、剧本编排、仪表盘静态服务
 │   ├── engine.py               # 轮次状态机、ELF 子进程管理、批次发送、排空对账
+│   ├── supervisor.py           # 单线程 epoll/pidfd 多路复用全部检具子进程 I/O
 │   ├── signals.py              # ctypes 调 libc sigqueue/kill，记录每次发送成败
 │   └── web/index.html          # 零依赖中文排查仪表盘（浏览器直接操作）
 ├── gauge_sample/              # Linux ELF 检具样例
@@ -67,6 +68,7 @@
 │   ├── build_elf.sh            # 用 gcc 重新编译两个 ELF
 │   ├── run_local.sh           # 本地直接启动 API（自动构建 ELF）
 │   ├── verify_scenario.py      # 端到端验证器（39 项断言，可对 Compose 跑）
+│   ├── verify_thread_budget.py # 并发/线程预算验证器（32 轮 ≤ 6 线程 + 并发恢复）
 │   └── demo_curl.sh           # curl 一键复现三种情形
 └── data/                       # 运行期产物（report.json / audit.jsonl / 收据日志）
     └── .gitkeep
@@ -78,8 +80,10 @@
 浏览器 / curl / verify 脚本
         │  HTTP/JSON
         ▼
- diagnose_api（ThreadingHTTPServer + RoundManager）
-        │  每轮 Popen 启动一个检具 ELF；stdin 下命令；stdout 读 JSONL 事件
+ diagnose_api（ThreadingHTTPServer + RoundManager + GaugeSupervisor）
+        │  每轮 Popen 启动一个检具 ELF；stdin 下命令
+        │  单个 supervisor 线程用 epoll 同时读所有轮次 stdout/stderr，
+        │  并用 pidfd（或 poll 兜底）感知子进程退出
         │  发送批次时 ctypes → libc sigqueue(pid, signal, sival_int=编号)
         ▼
  gauge_receiver（Linux ELF 检具样例）
@@ -88,6 +92,13 @@
    空闲超时 → 发 drained（含实收顺序）后退出 0
    --exit-before-drain → 首个 received 后发 exit_before_drain 并 _exit(2)
 ```
+
+**线程模型（台架 32 轮并行试跑）**：轮次不再各自创建线程。原实现每轮
+3 个线程（stdout / stderr / 回收），32 轮暂停即 96 个线程；现在所有
+轮次共享**一个** supervisor 线程，服务进程在 32 轮均 paused、无 HTTP
+请求在途时总线程数为 **3**（主线程 + HTTP 服务线程 + supervisor），
+远低于 6 的上限。`requests` 由 `ThreadingHTTPServer` 按连接临时创建，
+`Connection: close` 后即退出，不计入空闲基线。
 
 ---
 
@@ -357,6 +368,9 @@ realtime + sigqueue       ：4 次 rc=0；依次 dequeue value=11,12,21,22
 # 对源码 + 仓库内 ELF 自动拉起 API（动态端口、临时 DATA_DIR），跑 39 项断言
 python3 scripts/verify_scenario.py
 
+# 并发/线程预算：32 轮并行暂停 ≤ 6 线程 + 并发恢复（详见 7.1）
+python3 -I scripts/verify_thread_budget.py
+
 # 对已启动的服务（例如 docker compose 映射的 8080）验证
 BASE_URL=http://127.0.0.1:8080 python3 scripts/verify_scenario.py
 ```
@@ -373,6 +387,38 @@ BASE_URL=http://127.0.0.1:8080 python3 scripts/verify_scenario.py
 ```
 验证项 39 个，通过 39，失败 0
 ALL_SCENARIO_CHECKS_PASSED
+```
+
+### 7.1 并发与线程预算验证（32 轮并行试跑）
+
+```bash
+# 自动拉起本地 API 并运行；临时 DATA_DIR 用于检查落盘 report.json
+python3 -I scripts/verify_thread_budget.py
+
+# 对已启动的服务验证（如 docker compose）：
+#   SERVER_PID 填容器内主进程 pid，DATA_DIR 填容器 /data 映射到本机的路径
+BASE_URL=http://127.0.0.1:8080 SERVER_PID=<pid> DATA_DIR=./data \
+  python3 -I scripts/verify_thread_budget.py
+```
+
+覆盖：
+
+- 同时创建 **32 个**轮次并全部处于 `paused`；随后无 HTTP 请求在途时
+  服务进程总线程数 **≤ 6**（实测 3）；
+- 从这 32 轮中选两个实时信号轮次，各发 `[11,12]` 后**并发恢复**：
+  - 一轮 `exit_before_drain=true`：在其恢复返回后、正常轮仍在等待排空
+    （`resuming`）时，查询即可见 `status=receiver_exited`、
+    `received_order=[11]`、编号判定 `{11: received, 12: pending_verify}`，
+    落盘 `report.json` 同样如此；
+  - 另一轮 `drain_idle_ms=2000`：确认排空后终态 `drained`，
+    实收顺序 **`[11,12]`**，两编号均判 `received`；
+- 并发恢复结束后再次确认仍暂停的轮次线程数 ≤ 6。
+
+最近一次结果：
+
+```
+验证项 18 个，通过 18，失败 0
+ALL_THREAD_BUDGET_CHECKS_PASSED
 ```
 
 每轮产物另存于 `data/rounds/<round_id>/report.json`（完整快照）与
@@ -405,6 +451,9 @@ ALL_SCENARIO_CHECKS_PASSED
 - 目标平台：Linux x86-64（ELF 为 `ELF 64-bit LSB pie executable, x86-64`，
   动态链接 glibc）；C 源码仅用 POSIX/Linux 信号接口，可在其它
   Linux 架构用 `make` / `scripts/build_elf.sh` 重新编译。
+- 子进程 I/O 监督使用 `selectors`（Linux 上为 epoll）与 `os.pidfd_open`
+  （Linux 5.3+ / Python 3.9+）；若运行环境没有 pidfd，会自动退化为
+  每 0.2s `Popen.poll()` 轮询，线程模型与结果不变。
 - API 仅依赖 Python 3.9+ 标准库；容器基线 `python:3.12-slim` +
   `gcc:14-bookworm`。
 - 向同机进程发信号需要相同 UID 或相应权限；Compose 中 API 与检具

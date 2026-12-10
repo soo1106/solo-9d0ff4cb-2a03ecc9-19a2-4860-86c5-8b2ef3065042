@@ -23,8 +23,15 @@ SCRIPTED_BATCHES = [[11, 12], [21, 22]]
 
 def build_server(host: str, port: int, manager: RoundManager) -> ThreadingHTTPServer:
     handler = make_handler(manager)
-    httpd = ThreadingHTTPServer((host, port), handler)
-    httpd.daemon_threads = True
+
+    class DiagnoseServer(ThreadingHTTPServer):
+        # 台架并行试跑时会同时建多轮；默认 backlog=5 会让并发建轮
+        # 在 TCP 层被重置，这里放大到足以覆盖 32 路并发请求。
+        request_queue_size = 128
+        daemon_threads = True
+        allow_reuse_address = True
+
+    httpd = DiagnoseServer((host, port), handler)
     return httpd
 
 
