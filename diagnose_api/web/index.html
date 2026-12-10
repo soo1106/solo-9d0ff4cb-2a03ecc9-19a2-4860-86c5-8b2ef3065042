@@ -1,0 +1,581 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>光电检具 · 信号触发排查台</title>
+<style>
+  :root {
+    --bg: #0f1420; --panel: #171e2e; --panel2: #1e2740; --line: #2c3855;
+    --txt: #e6ebf5; --muted: #93a0bd; --accent: #4f8cff; --ok: #2fbf71;
+    --warn: #f5a623; --bad: #ef5b5b; --merge: #ff7a45; --mono: "JetBrains Mono",
+      "SFMono-Regular", Consolas, "Liberation Mono", monospace;
+  }
+  * { box-sizing: border-box; }
+  body { margin:0; font-family: -apple-system, "Segoe UI", "PingFang SC",
+    "Microsoft YaHei", sans-serif; background: var(--bg); color: var(--txt);
+    font-size: 14px; line-height: 1.55; }
+  header { padding: 14px 22px; background: linear-gradient(120deg,#16203a,#101726);
+    border-bottom: 1px solid var(--line); display:flex; align-items:center;
+    gap:14px; flex-wrap: wrap; }
+  header h1 { font-size: 18px; margin:0; font-weight: 700; letter-spacing:.5px; }
+  header .sub { color: var(--muted); font-size: 12px; }
+  .health { margin-left:auto; display:flex; align-items:center; gap:8px;
+    font-size:12px; color:var(--muted); font-family:var(--mono); }
+  .dot { width:9px; height:9px; border-radius:50%; background:var(--bad);
+    box-shadow:0 0 0 3px rgba(239,91,91,.15); }
+  .dot.ok { background:var(--ok); box-shadow:0 0 0 3px rgba(47,191,113,.18); }
+  .wrap { max-width: 1440px; margin: 0 auto; padding: 18px 22px 60px; }
+  .grid { display:grid; grid-template-columns: 340px 1fr; gap:18px; align-items:start; }
+  @media (max-width: 1080px){ .grid { grid-template-columns: 1fr; } }
+  .card { background:var(--panel); border:1px solid var(--line); border-radius:12px;
+    padding:16px; margin-bottom:16px; }
+  .card h2 { font-size:14px; margin:0 0 12px; color:#cdd8f2; display:flex;
+    align-items:center; gap:8px; }
+  .card h2::before { content:""; width:4px; height:14px; border-radius:2px;
+    background:var(--accent); }
+  .btn { display:inline-flex; align-items:center; justify-content:center; gap:6px;
+    border:1px solid var(--line); background:var(--panel2); color:var(--txt);
+    padding:9px 12px; border-radius:8px; cursor:pointer; font-size:13px;
+    transition: transform .05s ease, border-color .15s, background .15s;
+    width:100%; margin-bottom:8px; text-align:left; }
+  .btn:hover { border-color:var(--accent); }
+  .btn:active { transform: translateY(1px); }
+  .btn:disabled { opacity:.5; cursor:not-allowed; }
+  .btn.primary { background:linear-gradient(120deg,#2f6bff,#4f8cff);
+    border-color:#4f8cff; font-weight:600; }
+  .btn.green { background:linear-gradient(120deg,#1f9d5b,#2fbf71);
+    border-color:#2fbf71; font-weight:600; }
+  .btn.amber { background:linear-gradient(120deg,#c77f12,#f5a623);
+    border-color:#f5a623; color:#1a1a1a; font-weight:600; }
+  .btn.ghost { background:transparent; }
+  .btn small { color:var(--muted); font-weight:400; }
+  .btn.primary small, .btn.green small, .btn.amber small { color:rgba(255,255,255,.85); }
+  .row { display:flex; gap:8px; align-items:center; flex-wrap:wrap; }
+  label.field { display:block; font-size:12px; color:var(--muted); margin:10px 0 4px; }
+  select, input[type=text] { width:100%; background:#0d1322; border:1px solid var(--line);
+    color:var(--txt); border-radius:8px; padding:9px 10px; font-size:13px;
+    font-family:var(--mono); }
+  select:focus, input:focus { outline:none; border-color:var(--accent); }
+  .check { display:flex; align-items:center; gap:8px; margin:10px 0; font-size:13px;
+    cursor:pointer; }
+  .check input { accent-color: var(--warn); width:16px; height:16px; }
+  .hint { font-size:12px; color:var(--muted); margin-top:6px; }
+  .round-item { display:block; width:100%; text-align:left; background:var(--panel2);
+    border:1px solid var(--line); border-radius:8px; padding:9px 11px; margin-bottom:7px;
+    cursor:pointer; color:var(--txt); }
+  .round-item:hover { border-color:var(--accent); }
+  .round-item.active { border-color:var(--accent); box-shadow:0 0 0 1px var(--accent) inset; }
+  .round-item .rid { font-family:var(--mono); font-size:12px; color:#b9c7e8; }
+  .round-item .meta { font-size:11px; color:var(--muted); margin-top:2px;
+    display:flex; gap:8px; flex-wrap:wrap; }
+  .badge { display:inline-block; padding:2px 9px; border-radius:999px; font-size:11px;
+    font-weight:600; white-space:nowrap; border:1px solid transparent; }
+  .b-paused { background:rgba(79,140,255,.15); color:#8fb4ff; border-color:rgba(79,140,255,.4); }
+  .b-resuming { background:rgba(79,140,255,.15); color:#8fb4ff; border-color:rgba(79,140,255,.4);
+    animation:pulse 1s infinite; }
+  @keyframes pulse { 50% { opacity:.55; } }
+  .b-drained { background:rgba(47,191,113,.15); color:#5fe09a; border-color:rgba(47,191,113,.4); }
+  .b-exited { background:rgba(245,166,35,.15); color:#ffc46b; border-color:rgba(245,166,35,.4); }
+  .b-timeout { background:rgba(245,166,35,.15); color:#ffc46b; border-color:rgba(245,166,35,.4); }
+  .b-cancelled { background:rgba(147,160,189,.15); color:#b6c2dd; border-color:var(--line); }
+  .b-error { background:rgba(239,91,91,.15); color:#ff8a8a; border-color:rgba(239,91,91,.4); }
+  .b-starting { background:rgba(147,160,189,.15); color:#b6c2dd; border-color:var(--line); }
+  .v-received { background:rgba(47,191,113,.15); color:#5fe09a; border-color:rgba(47,191,113,.4); }
+  .v-merged { background:rgba(255,122,69,.16); color:#ff9c73; border-color:rgba(255,122,69,.45); }
+  .v-pending_verify { background:rgba(245,166,35,.16); color:#ffc46b; border-color:rgba(245,166,35,.45); }
+  .v-send_failed { background:rgba(239,91,91,.15); color:#ff8a8a; border-color:rgba(239,91,91,.4); }
+  .pill { font-family:var(--mono); font-size:12px; padding:2px 8px; border-radius:6px;
+    background:#0d1322; border:1px solid var(--line); }
+  table { width:100%; border-collapse:collapse; font-size:13px; }
+  th, td { text-align:left; padding:7px 9px; border-bottom:1px solid var(--line);
+    vertical-align:middle; }
+  th { color:var(--muted); font-weight:600; font-size:12px; }
+  td.num, th.num { text-align:right; font-family:var(--mono); }
+  .mono { font-family:var(--mono); }
+  .muted { color:var(--muted); }
+  .diagnosis { border-radius:10px; padding:12px 14px; font-size:13px; margin-bottom:14px;
+    border:1px solid; }
+  .diagnosis.ok { background:rgba(47,191,113,.08); border-color:rgba(47,191,113,.35); }
+  .diagnosis.warn { background:rgba(245,166,35,.08); border-color:rgba(245,166,35,.35); }
+  .diagnosis.info { background:rgba(79,140,255,.08); border-color:rgba(79,140,255,.35); }
+  .receipts { display:flex; gap:8px; flex-wrap:wrap; align-items:center; margin:6px 0 4px; }
+  .rcpt { display:inline-flex; align-items:center; gap:7px; background:#0d1322;
+    border:1px solid var(--line); border-radius:10px; padding:6px 12px; font-family:var(--mono); }
+  .rcpt .order { color:var(--muted); font-size:11px; }
+  .rcpt .id { font-size:16px; font-weight:700; color:#8fb4ff; }
+  .arrow { color:var(--muted); }
+  .empty { color:var(--muted); font-size:13px; padding:14px; text-align:center;
+    border:1px dashed var(--line); border-radius:10px; }
+  details.events { margin-top:10px; }
+  details.events summary { cursor:pointer; color:var(--muted); font-size:12px; }
+  .event-log { max-height:260px; overflow:auto; margin-top:8px; background:#0d1322;
+    border:1px solid var(--line); border-radius:8px; padding:8px;
+    font-family:var(--mono); font-size:11px; }
+  .event-log div { padding:2px 0; border-bottom:1px dashed #222c46; word-break:break-all; }
+  .checks { margin:0 0 14px; padding:0; list-style:none; }
+  .checks li { display:flex; gap:8px; align-items:flex-start; padding:6px 10px;
+    border-radius:8px; margin-bottom:5px; font-size:13px; }
+  .checks li.pass { background:rgba(47,191,113,.08); }
+  .checks li.fail { background:rgba(239,91,91,.1); }
+  .checks .mark { font-weight:700; }
+  .checks li.pass .mark { color:var(--ok); }
+  .checks li.fail .mark { color:var(--bad); }
+  .compare-grid { display:grid; grid-template-columns:repeat(3,1fr); gap:10px; margin-bottom:14px; }
+  @media (max-width:900px){ .compare-grid { grid-template-columns:1fr; } }
+  .cmp { background:var(--panel2); border:1px solid var(--line); border-radius:10px; padding:12px; }
+  .cmp h4 { margin:0 0 8px; font-size:13px; }
+  .toast { position:fixed; right:18px; bottom:18px; max-width:420px; background:#222c46;
+    border:1px solid var(--line); border-left:4px solid var(--bad); color:var(--txt);
+    padding:12px 16px; border-radius:10px; font-size:13px; box-shadow:0 10px 30px rgba(0,0,0,.4);
+    display:none; z-index:50; white-space:pre-wrap; }
+  .toast.show { display:block; }
+  footer { color:var(--muted); font-size:12px; text-align:center; margin-top:26px; }
+  .kbd { font-family:var(--mono); background:#0d1322; border:1px solid var(--line);
+    border-bottom-width:2px; border-radius:5px; padding:1px 6px; font-size:11px; }
+  .spinner { display:inline-block; width:12px; height:12px; border:2px solid rgba(255,255,255,.3);
+    border-top-color:#fff; border-radius:50%; animation:spin .7s linear infinite; }
+  @keyframes spin { to { transform:rotate(360deg); } }
+</style>
+</head>
+<body>
+<header>
+  <div>
+    <h1>光电检具 · 信号触发排查台</h1>
+    <div class="sub">标准信号合并 vs 实时信号排队 —— 批次发送记录 / 实收顺序 / 排空对账</div>
+  </div>
+  <div class="health"><span id="health-dot" class="dot"></span><span id="health-text">检查服务…</span></div>
+</header>
+
+<div class="wrap">
+  <div class="grid">
+    <!-- ================= 左栏：操作 ================= -->
+    <div>
+      <div class="card">
+        <h2>一键复现规定剧本</h2>
+        <div class="hint" style="margin:0 0 10px">暂停期间先发 <span class="kbd">11,12</span>，再发
+          <span class="kbd">21,22</span>；四次发送均成功后恢复接收。</div>
+        <button class="btn primary" id="btn-normal" onclick="runScenario('normal', false)">
+          ① 普通信号复现（SIGUSR1）<br><small>预期实收仅 [11]，12/21/22 排空后判「合并」</small>
+        </button>
+        <button class="btn green" id="btn-rt" onclick="runScenario('realtime', false)">
+          ② 实时信号复现（SIGRTMIN）<br><small>预期按序实收 [11,12,21,22]，无合并</small>
+        </button>
+        <button class="btn amber" id="btn-exit" onclick="runScenario('normal', true)">
+          ③ 接收端排空前退出（普通信号）<br><small>实收 [11] 后样例崩溃；其余编号「待核」</small>
+        </button>
+        <button class="btn ghost" id="btn-compare" onclick="runComparison()">
+          ④ 完整对照（普通 + 实时 + 退出注入）
+        </button>
+      </div>
+
+      <div class="card">
+        <h2>手动轮次</h2>
+        <label class="field">信号类型（每轮二选一）</label>
+        <select id="m-mode">
+          <option value="normal">普通信号 normal — SIGUSR1(10)，不排队/会合并</option>
+          <option value="realtime">实时信号 realtime — SIGRTMIN(34)，排队投递</option>
+        </select>
+        <label class="check"><input type="checkbox" id="m-exit">
+          故障注入：样例接收端在确认排空前退出</label>
+        <label class="field">排空空闲超时（毫秒，10–10000）</label>
+        <input type="text" id="m-idle" value="400">
+        <button class="btn primary" style="margin-top:12px" id="btn-create" onclick="createRound()">
+          新建轮次并进入暂停接收</button>
+
+        <label class="field">第一批编号（逗号分隔，≤32 个，轮内不重复）</label>
+        <input type="text" id="b1-ids" value="11,12">
+        <button class="btn" id="btn-b1" onclick="sendBatch('b1-ids')">发送第一批</button>
+
+        <label class="field">第二批编号</label>
+        <input type="text" id="b2-ids" value="21,22">
+        <button class="btn" id="btn-b2" onclick="sendBatch('b2-ids')">发送第二批</button>
+
+        <div class="row" style="margin-top:6px">
+          <button class="btn green" style="margin-bottom:0" id="btn-resume" onclick="resumeRound()">
+            恢复接收 · 等待排空确认并对账</button>
+        </div>
+        <button class="btn ghost" style="margin-top:8px" id="btn-cancel" onclick="cancelRound()">
+          取消本轮（未确认编号保留待核）</button>
+        <div class="hint">发送仅在「暂停中」状态接受；每次 <span class="kbd">sigqueue</span>
+          返回 0 即记为发送成功，与现场触发程序行为一致。</div>
+      </div>
+
+      <div class="card">
+        <h2>历史轮次</h2>
+        <div id="round-list"><div class="empty">尚无轮次</div></div>
+        <button class="btn ghost" onclick="loadRounds()">刷新列表</button>
+      </div>
+    </div>
+
+    <!-- ================= 右栏：详情 ================= -->
+    <div>
+      <div class="card" id="report-card" style="display:none">
+        <h2>剧本校验</h2>
+        <ul class="checks" id="checks"></ul>
+        <div id="compare-panel"></div>
+      </div>
+
+      <div class="card" id="detail-card">
+        <h2>轮次详情</h2>
+        <div id="detail"><div class="empty">选择或发起一个轮次后，这里展示按批发送成败、
+          按实收顺序的编号与排空对账结论。</div></div>
+      </div>
+
+      <div class="card">
+        <h2>判定规则（排查口径）</h2>
+        <table>
+          <thead><tr><th>判定</th><th>条件</th><th>含义</th></tr></thead>
+          <tbody>
+            <tr><td><span class="badge v-received">已实收</span></td>
+              <td>发送成功且编号出现在实收序列</td><td>检具确实拍到该编号</td></tr>
+            <tr><td><span class="badge v-merged">合并</span></td>
+              <td><b>已确认本轮排空</b>，发送成功但未收到</td>
+              <td>普通信号重复实例被内核合并（根因）</td></tr>
+            <tr><td><span class="badge v-pending_verify">待核</span></td>
+              <td>排空未确认（接收端先退出/超时/取消）</td>
+              <td>编号保留待核，下一轮仍可试跑，不得直接判合并</td></tr>
+            <tr><td><span class="badge v-send_failed">发送失败</span></td>
+              <td>sigqueue/kill 返回错误</td><td>查看 errno，与信号合并无关</td></tr>
+          </tbody>
+        </table>
+      </div>
+    </div>
+  </div>
+  <footer>
+    diagnose-api · 纯 Python 标准库服务 + C 编写的 Linux ELF 检具样例 ·
+    <span class="kbd">docker compose up --build</span> 一键启动
+  </footer>
+</div>
+<div class="toast" id="toast"></div>
+
+<script>
+const API = '';
+let currentId = null;
+let pollTimer = null;
+
+function esc(s){
+  return String(s ?? '').replace(/[&<>"']/g, c =>
+    ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+}
+function toast(msg, isErr){
+  const t = document.getElementById('toast');
+  t.textContent = msg;
+  t.style.borderLeftColor = isErr ? 'var(--bad)' : 'var(--ok)';
+  t.classList.add('show');
+  clearTimeout(t._h);
+  t._h = setTimeout(()=>t.classList.remove('show'), 6000);
+}
+async function api(path, opts={}){
+  const res = await fetch(API + path, {
+    headers: {'Content-Type':'application/json'}, ...opts,
+    body: opts.body ? JSON.stringify(opts.body) : undefined,
+  });
+  let data = null;
+  try { data = await res.json(); } catch(e){ /* ignore */ }
+  if (!res.ok) {
+    const msg = (data && data.error) ? data.error : (`HTTP ${res.status}`);
+    throw new Error(msg);
+  }
+  return data;
+}
+function setBusy(ids, busy){
+  ids.forEach(id => { const el=document.getElementById(id); if(el) el.disabled=busy; });
+}
+function statusBadge(st){
+  const map = {starting:['b-starting','启动中'], paused:['b-paused','暂停中·可发送'],
+    resuming:['b-resuming','恢复排空中'], drained:['b-drained','已排空·已对账'],
+    receiver_exited:['b-exited','接收端排空前退出'], drain_timeout:['b-timeout','排空等待超时'],
+    cancelled:['b-cancelled','已取消'], error:['b-error','错误']};
+  const [cls, txt] = map[st] || ['b-starting', st];
+  return `<span class="badge ${cls}">${esc(txt)}</span>`;
+}
+function verdictBadge(v){
+  const map = {received:['v-received','已实收'], merged:['v-merged','合并'],
+    pending_verify:['v-pending_verify','待核'], send_failed:['v-send_failed','发送失败']};
+  const [cls, txt] = map[v] || ['b-cancelled', v || '—'];
+  return `<span class="badge ${cls}">${esc(txt)}</span>`;
+}
+
+async function refreshHealth(){
+  try {
+    const h = await api('/api/health');
+    const dot = document.getElementById('health-dot');
+    dot.className = 'dot' + (h.gauge_available ? ' ok' : '');
+    document.getElementById('health-text').textContent =
+      `API ${h.status} · v${h.version} · ELF ${h.gauge_available ? '就绪' : '缺失'} · 活动轮次 ${h.rounds_active}`;
+  } catch(e){
+    document.getElementById('health-dot').className = 'dot';
+    document.getElementById('health-text').textContent = '服务不可达';
+  }
+}
+
+async function loadRounds(selectId){
+  try {
+    const data = await api('/api/rounds');
+    const box = document.getElementById('round-list');
+    if (!data.rounds.length){ box.innerHTML = '<div class="empty">尚无轮次</div>'; return; }
+    box.innerHTML = data.rounds.map(r => `
+      <button class="round-item ${r.round_id===currentId?'active':''}" onclick="selectRound('${r.round_id}')">
+        <div class="rid">${esc(r.round_id)} ${statusBadge(r.status)}</div>
+        <div class="meta">
+          <span>${r.mode==='normal'?'普通 SIGUSR1':'实时 SIGRTMIN'}</span>
+          <span>pid ${r.gauge_pid ?? '—'}</span>
+          <span>发 ${r.summary.sent} / 收 ${r.summary.received}</span>
+          <span>合并 ${r.summary.merged}</span>
+          <span>待核 ${r.summary.pending_verify}</span>
+        </div>
+        <div class="meta"><span class="mono">实收 ${esc(JSON.stringify(r.received_order))}</span></div>
+      </button>`).join('');
+    if (selectId) await selectRound(selectId);
+  } catch(e){ toast('加载轮次失败：'+e.message, true); }
+}
+
+async function selectRound(id){
+  currentId = id;
+  await loadRounds();
+  await loadRound(id);
+}
+
+function schedulePoll(){
+  clearInterval(pollTimer);
+  pollTimer = setInterval(async () => {
+    if (!currentId) return;
+    const r = await api('/api/rounds/'+currentId).catch(()=>null);
+    if (!r){ clearInterval(pollTimer); return; }
+    renderRound(r);
+    if (['drained','receiver_exited','drain_timeout','cancelled','error'].includes(r.status)){
+      clearInterval(pollTimer); loadRounds();
+    }
+  }, 700);
+}
+
+async function loadRound(id){
+  try {
+    const r = await api('/api/rounds/'+id);
+    renderRound(r);
+    schedulePoll();
+  } catch(e){ toast('加载详情失败：'+e.message, true); }
+}
+
+function diagnosisClass(r){
+  if (r.status==='drained') return r.summary.merged>0 ? 'warn' : 'ok';
+  if (r.status==='receiver_exited' || r.status==='drain_timeout') return 'warn';
+  return 'info';
+}
+
+function renderRound(r){
+  document.getElementById('detail-card').scrollIntoView({behavior:'smooth', block:'nearest'});
+  const diag = `<div class="diagnosis ${diagnosisClass(r)}">${esc(r.diagnosis||'')}</div>`;
+
+  // 实收顺序
+  const rcpts = r.receipts.length ? `
+    <div class="receipts">
+      ${r.receipts.map((x,i)=>`
+        ${i? '<span class="arrow">→</span>':''}
+        <span class="rcpt"><span class="order">#${x.order}</span><span class="id">${esc(x.id)}</span>
+        <span class="muted" style="font-size:11px">${esc(x.signal_name||('sig'+x.signal))}</span></span>`).join('')}
+    </div>` : '<div class="empty">暂无实收记录（检具未上报任何 received 事件）</div>';
+
+  // 批次表
+  const batches = r.batches.length ? r.batches.map(b=>`
+    <div style="margin-bottom:14px">
+      <div class="row" style="margin-bottom:6px">
+        <strong>第 ${b.batch_index} 批</strong>
+        <span class="pill">${esc(b.batch_id)}</span>
+        <span class="muted" style="font-size:11px">${esc(b.created_at)}</span>
+        <span class="muted" style="font-size:12px">编号：${b.ids.map(esc).join(', ')}</span>
+      </div>
+      <table>
+        <thead><tr><th>编号</th><th>信号</th><th>发送方式</th><th>发送结果</th>
+          <th class="num">rc</th><th class="num">errno</th><th>时间</th></tr></thead>
+        <tbody>
+        ${b.results.map(x=>`<tr>
+          <td class="mono"><b>${esc(x.id)}</b></td>
+          <td class="mono">${esc(x.signal_name)}<span class="muted">(${x.signal})</span></td>
+          <td class="mono">${esc(x.method)}</td>
+          <td>${x.ok
+              ? '<span class="badge v-received">发送成功</span>'
+              : `<span class="badge v-send_failed">发送失败：${esc(x.error||'')}</span>`}</td>
+          <td class="num mono">${x.rc}</td>
+          <td class="num mono">${x.errno||0}</td>
+          <td class="muted mono" style="font-size:11px">${esc(x.sent_at||'')}</td>
+        </tr>`).join('')}
+        </tbody>
+      </table>
+    </div>`).join('') : '<div class="empty">尚未发送任何批次（暂停期间可分批发送，每批 ≤32 个不重复编号）</div>';
+
+  // 对账表
+  const recon = r.reconciliation.length ? `
+    <table>
+      <thead><tr><th>编号</th><th>批次</th><th>发送</th><th>实收顺序</th><th>最终判定</th></tr></thead>
+      <tbody>
+      ${r.reconciliation.map(x=>`<tr>
+        <td class="mono"><b>${esc(x.id)}</b></td>
+        <td class="muted">第 ${x.batch_index} 批</td>
+        <td>${x.send_ok ? '<span class="badge v-received">成功</span>'
+                        : '<span class="badge v-send_failed">失败</span>'}</td>
+        <td class="mono">${x.received_order ? '#'+x.received_order : '—'}</td>
+        <td>${verdictBadge(x.verdict)}</td>
+      </tr>`).join('')}
+      </tbody>
+    </table>` : '';
+
+  // 事件时间线
+  const evs = (r.events||[]).slice().reverse().map(e=>
+    `<div><span class="muted">${esc(e.at||'')}</span> ${esc(JSON.stringify(
+      Object.fromEntries(Object.entries(e).filter(([k])=>k!=='at'))))}</div>`).join('');
+
+  document.getElementById('detail').innerHTML = `
+    <div class="row" style="margin-bottom:10px">
+      <span class="pill">${esc(r.round_id)}</span>
+      ${statusBadge(r.status)}
+      <span class="muted" style="font-size:12px">
+        ${r.mode==='normal'?'普通信号':'实时信号'} · pid ${r.gauge_pid??'—'} ·
+        signal ${r.signal_no??'—'} · ${r.created_at}
+        ${r.exit_before_drain?' · <b style="color:var(--warn)">排空前退出注入</b>':''}
+      </span>
+    </div>
+    ${diag}
+    <label class="field" style="margin-top:2px">按实收顺序收到的编号（检具 JSONL 事件）</label>
+    ${rcpts}
+    <label class="field">按批发送成败</label>
+    ${batches}
+    <label class="field">排空对账（依据 drained 确认 / 进程退出）</label>
+    ${recon || '<div class="empty">发送后此处出现逐编号判定</div>'}
+    <details class="events" open>
+      <summary>检具/服务事件时间线（${r.events.length}）</summary>
+      <div class="event-log">${evs}</div>
+    </details>`;
+}
+
+function renderChecks(checks){
+  const card = document.getElementById('report-card');
+  card.style.display = '';
+  document.getElementById('checks').innerHTML = checks.map(c=>`
+    <li class="${c.passed?'pass':'fail'}">
+      <span class="mark">${c.passed?'✓':'✗'}</span>
+      <span>${esc(c.name)}<br><span class="muted mono" style="font-size:11px">实际：${esc(typeof c.actual==='object'?JSON.stringify(c.actual):String(c.actual))}</span></span>
+    </li>`).join('');
+}
+
+async function runScenario(mode, exitBefore){
+  const btnId = exitBefore ? 'btn-exit' : (mode==='normal'?'btn-normal':'btn-rt');
+  setBusy(['btn-normal','btn-rt','btn-exit','btn-compare'], true);
+  const old = document.getElementById(btnId).innerHTML;
+  document.getElementById(btnId).innerHTML = '<span class="spinner"></span> 执行中…';
+  document.getElementById('compare-panel').innerHTML = '';
+  try {
+    const data = await api('/api/scenarios/standard', {
+      method:'POST', body:{mode, exit_before_drain: exitBefore}});
+    currentId = data.round.round_id;
+    renderChecks(data.checks);
+    renderRound(data.round);
+    clearInterval(pollTimer);
+    loadRounds();
+    toast(data.ok ? '剧本校验全部通过' : '剧本校验存在未通过项，详见校验列表', !data.ok);
+  } catch(e){ toast('场景执行失败：'+e.message, true); }
+  finally {
+    document.getElementById(btnId).innerHTML = old;
+    setBusy(['btn-normal','btn-rt','btn-exit','btn-compare'], false);
+  }
+}
+
+async function runComparison(){
+  setBusy(['btn-normal','btn-rt','btn-exit','btn-compare'], true);
+  const btn = document.getElementById('btn-compare');
+  const old = btn.innerHTML; btn.innerHTML = '<span class="spinner"></span> 三组轮次执行中…';
+  document.getElementById('checks').innerHTML = '';
+  try {
+    const d = await api('/api/scenarios/comparison', {method:'POST', body:{}});
+    const cards = [
+      ['普通信号', d.normal, d.normal.received_order.join(',') || '空'],
+      ['实时信号', d.realtime, d.realtime.received_order.join(',') || '空'],
+      ['排空前退出(普通)', d.exit_before_drain_normal,
+        (d.exit_before_drain_normal?.received_order||[]).join(',') || '空'],
+    ].map(([title, r, ids])=>`
+      <div class="cmp">
+        <h4>${title} ${statusBadge(r.status)}</h4>
+        <div class="mono" style="font-size:18px;margin:6px 0">实收 [${esc(ids)}]</div>
+        <div class="muted" style="font-size:12px">发送成功 ${r.summary.send_ok}/4 ·
+          合并 ${r.summary.merged} · 待核 ${r.summary.pending_verify}</div>
+        <button class="btn ghost" style="margin-top:8px"
+          onclick="selectRound('${r.round_id}')">查看完整轮次</button>
+      </div>`).join('');
+    document.getElementById('report-card').style.display='';
+    document.getElementById('compare-panel').innerHTML =
+      `<div class="compare-grid">${cards}</div>`;
+    currentId = d.normal.round_id;
+    renderRound(d.full_rounds.normal);
+    clearInterval(pollTimer);
+    loadRounds();
+    toast(d.ok ? '对照实验完成：普通仅收 11，实时收齐 11/12/21/22' : '对照结果与预期不符', !d.ok);
+  } catch(e){ toast('对照实验失败：'+e.message, true); }
+  finally { btn.innerHTML = old; setBusy(['btn-normal','btn-rt','btn-exit','btn-compare'], false); }
+}
+
+function parseIds(text){
+  const parts = text.split(/[,，\s]+/).map(s=>s.trim()).filter(Boolean);
+  const ids = [];
+  for (const p of parts){
+    if (!/^\d+$/.test(p)) throw new Error(`编号必须是整数：${p}`);
+    ids.push(parseInt(p,10));
+  }
+  return ids;
+}
+
+async function createRound(){
+  setBusy(['btn-create'], true);
+  try {
+    const mode = document.getElementById('m-mode').value;
+    const exit = document.getElementById('m-exit').checked;
+    const idle = parseInt(document.getElementById('m-idle').value || '400', 10);
+    const r = await api('/api/rounds', {method:'POST',
+      body:{mode, exit_before_drain:exit, drain_idle_ms:idle}});
+    currentId = r.round_id;
+    document.getElementById('report-card').style.display='none';
+    renderRound(r); schedulePoll(); loadRounds();
+    toast(`轮次 ${r.round_id} 已创建，检具已暂停接收（pid ${r.gauge_pid}，signal ${r.signal_no}）`);
+  } catch(e){ toast('创建轮次失败：'+e.message, true); }
+  finally { setBusy(['btn-create'], false); }
+}
+
+async function sendBatch(inputId){
+  if (!currentId){ toast('请先创建或选择一个轮次', true); return; }
+  try {
+    const ids = parseIds(document.getElementById(inputId).value);
+    const r = await api(`/api/rounds/${currentId}/batches`,
+      {method:'POST', body:{ids}});
+    renderRound(r); loadRounds();
+    const failed = r.batches.at(-1).results.filter(x=>!x.ok).length;
+    toast(failed ? `本批有 ${failed} 个发送失败` : `批次已发出 ${ids.length} 个编号，系统调用全部返回成功`, failed>0);
+  } catch(e){ toast('发送批次失败：'+e.message, true); }
+}
+
+async function resumeRound(){
+  if (!currentId){ toast('请先创建或选择一个轮次', true); return; }
+  setBusy(['btn-resume'], true);
+  try {
+    const r = await api(`/api/rounds/${currentId}/resume`,
+      {method:'POST', body:{wait_timeout:20}});
+    renderRound(r); clearInterval(pollTimer); loadRounds();
+    toast(`恢复完成：状态 ${r.status}，实收 ${r.received_order.join(',') || '空'}`);
+  } catch(e){ toast('恢复失败：'+e.message, true); }
+  finally { setBusy(['btn-resume'], false); }
+}
+
+async function cancelRound(){
+  if (!currentId){ return; }
+  try {
+    const r = await api(`/api/rounds/${currentId}/cancel`, {method:'POST'});
+    renderRound(r); clearInterval(pollTimer); loadRounds();
+    toast('轮次已取消');
+  } catch(e){ toast('取消失败：'+e.message, true); }
+}
+
+refreshHealth();
+setInterval(refreshHealth, 5000);
+loadRounds();
+</script>
+</body>
+</html>

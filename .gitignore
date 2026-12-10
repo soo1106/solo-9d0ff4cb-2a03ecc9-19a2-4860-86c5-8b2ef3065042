@@ -1,0 +1,12 @@
+__pycache__/
+*.py[cod]
+*.egg-info/
+.pytest_cache/
+*.log
+
+# 运行期数据（轮次报告、审计日志），保留目录占位
+data/*
+!data/.gitkeep
+
+# 验证器临时数据
+/data-verify/

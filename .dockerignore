@@ -1,0 +1,11 @@
+.git
+.gitignore
+data/*
+!data/.gitkeep
+**/__pycache__/
+*.py[cod]
+*.egg-info/
+.pytest_cache/
+scripts/__pycache__/
+*.log
+.DS_Store
